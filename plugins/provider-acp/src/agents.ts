@@ -30,6 +30,7 @@ export interface AcpAgentDefinition {
   fork?: "none" | "tip";
   reasoningLevels?: readonly PluginProviderReasoningLevel[];
   providerUsage?: boolean;
+  idleSessionTimeoutSeconds?: number;
   providerInstallation?: boolean;
   nativeRootsResolver?: AcpNativeRootsResolver;
   modelCatalogScope?: "host" | "workspace";
@@ -56,6 +57,7 @@ export const customAcpAgentSchema = z
     permissionCli: launchSpecFields.permissionCli,
     supportsManualCompaction: z.boolean().default(false),
     providerUsage: z.boolean().optional(),
+    idleSessionTimeoutSeconds: z.number().int().min(1).max(3600).optional(),
   })
   .strict();
 export type CustomAcpAgent = z.infer<typeof customAcpAgentSchema>;
@@ -91,6 +93,9 @@ export function customAcpAgentDefinition(
         : { permissionCli: agent.permissionCli }),
     },
     ...(agent.providerUsage ? { providerUsage: true } : {}),
+    ...(agent.idleSessionTimeoutSeconds === undefined
+      ? {}
+      : { idleSessionTimeoutSeconds: agent.idleSessionTimeoutSeconds }),
     ...(agent.dialect === undefined ? {} : { dialect: agent.dialect }),
     ...(shipped?.nativeRootsResolver === undefined
       ? {}

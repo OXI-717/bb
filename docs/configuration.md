@@ -771,7 +771,11 @@ selection), `reasoningCli` (launch-time reasoning flags), `nativeReasoning`
 (`{"user": [...], "project": [...]}` relative paths; an entry is a path or
 `{"path": ..., "recursive": true, "ancestors": true}`), `permissionCli`
 (permission-mode launch flags), `supportsManualCompaction` (bb hides
-`/compact` otherwise), `providerUsage`, and `dialect` (`cursor`, `opencode`,
+`/compact` otherwise), `providerUsage`, `idleSessionTimeoutSeconds`
+(an integer 1–3600 that releases the agent's idle restorable sessions after
+that many seconds, on a short scan cadence, instead of waiting for the global
+idle-session timeout; the next turn resumes the same provider session; unset
+keeps the global behavior), and `dialect` (`cursor`, `opencode`,
 `omp`, or `grok`).
 
 Changes apply immediately, with no restart. A custom agent's command is local

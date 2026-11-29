@@ -219,6 +219,9 @@ function createFakeRuntime() {
     reapIdleProviderSessions: vi.fn<AgentRuntime["reapIdleProviderSessions"]>(
       async () => ({ reapedSessions: [] }),
     ),
+    reapOptedInIdleProviderSessions: vi.fn<
+      AgentRuntime["reapOptedInIdleProviderSessions"]
+    >(async () => ({ reapedSessions: [] })),
     hasThread: (threadId) => activeTurnsByThreadId.has(threadId),
     getLiveThreadIds: () => [
       ...new Set([
@@ -363,6 +366,67 @@ describe("RuntimeManager", () => {
     });
     expect(secondRuntime.reapIdleProviderSessions).toHaveBeenCalledWith({
       idleForMs: 1_000,
+      nowMs: 5_000,
+      runThreadExclusive: expect.any(Function),
+    });
+  });
+
+  it("reaps opted-in idle provider sessions from loaded runtimes", async () => {
+    const firstRuntime = createFakeRuntime();
+    const secondRuntime = createFakeRuntime();
+    firstRuntime.reapOptedInIdleProviderSessions.mockResolvedValue({
+      reapedSessions: [
+        {
+          idleForMs: 21_000,
+          providerId: "acp-agy",
+          providerThreadId: "provider-thread-1",
+          threadId: "thread-1",
+        },
+      ],
+    });
+    secondRuntime.reapOptedInIdleProviderSessions.mockResolvedValue({
+      reapedSessions: [],
+    });
+    const runtimes = [firstRuntime, secondRuntime];
+    const createRuntime = vi.fn(() => {
+      const runtime = runtimes.shift();
+      if (!runtime) {
+        throw new Error("Unexpected runtime creation");
+      }
+      return runtime;
+    });
+    const manager = new RuntimeManager({
+      provisionWorkspace: createProvisionWorkspaceMock("/tmp/env-1"),
+      createRuntime,
+    });
+
+    await manager.ensureEnvironment({
+      environmentId: "env-1",
+      workspacePath: "/tmp/env-1",
+    });
+    await manager.ensureEnvironment({
+      environmentId: "env-2",
+      workspacePath: "/tmp/env-2",
+    });
+
+    await expect(
+      manager.reapOptedInIdleProviderSessions({ nowMs: 5_000 }),
+    ).resolves.toEqual({
+      reapedSessions: [
+        {
+          environmentId: "env-1",
+          idleForMs: 21_000,
+          providerId: "acp-agy",
+          providerThreadId: "provider-thread-1",
+          threadId: "thread-1",
+        },
+      ],
+    });
+    expect(firstRuntime.reapOptedInIdleProviderSessions).toHaveBeenCalledWith({
+      nowMs: 5_000,
+      runThreadExclusive: expect.any(Function),
+    });
+    expect(secondRuntime.reapOptedInIdleProviderSessions).toHaveBeenCalledWith({
       nowMs: 5_000,
       runThreadExclusive: expect.any(Function),
     });

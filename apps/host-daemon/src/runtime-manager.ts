@@ -196,6 +196,10 @@ export interface RuntimeManagerReapIdleProviderSessionsArgs {
   nowMs: number;
 }
 
+export interface RuntimeManagerReapOptedInIdleProviderSessionsArgs {
+  nowMs: number;
+}
+
 interface RuntimeManagerReapedIdleProviderSession extends ReapedIdleProviderSession {
   environmentId: string;
 }
@@ -582,6 +586,31 @@ export class RuntimeManager {
     for (const entry of this.entries.values()) {
       const result = await entry.runtime.reapIdleProviderSessions({
         ...args,
+        runThreadExclusive: (threadId, work) =>
+          this.enqueueThreadControl(threadId, () => {
+            if (this.entryHasInFlightThreadCommand(entry, threadId)) {
+              return null;
+            }
+            return work();
+          }),
+      });
+      for (const session of result.reapedSessions) {
+        reapedSessions.push({
+          ...session,
+          environmentId: entry.environmentId,
+        });
+      }
+    }
+    return { reapedSessions };
+  }
+
+  async reapOptedInIdleProviderSessions(
+    args: RuntimeManagerReapOptedInIdleProviderSessionsArgs,
+  ): Promise<RuntimeManagerReapIdleProviderSessionsResult> {
+    const reapedSessions: RuntimeManagerReapedIdleProviderSession[] = [];
+    for (const entry of this.entries.values()) {
+      const result = await entry.runtime.reapOptedInIdleProviderSessions({
+        nowMs: args.nowMs,
         runThreadExclusive: (threadId, work) =>
           this.enqueueThreadControl(threadId, () => {
             if (this.entryHasInFlightThreadCommand(entry, threadId)) {

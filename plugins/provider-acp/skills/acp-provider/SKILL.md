@@ -193,3 +193,7 @@ restart is needed.
   workspace, each a relative path without dot segments.
 - `supportsManualCompaction` (default `false`) shows `/compact` only for agents
   that accept an explicit compaction request.
+- `idleSessionTimeoutSeconds` (optional integer 1–3600) releases the agent's
+  idle restorable sessions after that many idle seconds on a short scan
+  cadence instead of the global idle-session timeout; the next turn resumes
+  the same provider session. Unset keeps the global behavior.

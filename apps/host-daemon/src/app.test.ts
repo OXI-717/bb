@@ -337,6 +337,9 @@ function createFakeRuntime(): AgentRuntime {
     async reapIdleProviderSessions() {
       return { reapedSessions: [] };
     },
+    async reapOptedInIdleProviderSessions() {
+      return { reapedSessions: [] };
+    },
     hasThread() {
       return false;
     },
@@ -1000,8 +1003,13 @@ describe("createHostDaemonApp", () => {
             });
       },
     );
+    const reapOptedInIdleProviderSessions = vi.fn(
+      async (): Promise<RuntimeManagerReapIdleProviderSessionsResult> => ({
+        reapedSessions: [],
+      }),
+    );
     let nowMs = 1_000;
-    let intervalCallback: (() => void) | null = null;
+    const callbacks: Array<() => void> = [];
     let cleared = false;
     const timer: ReturnType<
       StartIdleProviderSessionReaperArgsForTest["setIntervalFn"]
@@ -1014,14 +1022,14 @@ describe("createHostDaemonApp", () => {
     const setIntervalFn = vi.fn<
       StartIdleProviderSessionReaperArgsForTest["setIntervalFn"]
     >((callback, _intervalMs) => {
-      intervalCallback = callback;
+      callbacks.push(callback);
       return timer;
     });
-    const triggerTick = (): void => {
-      if (!intervalCallback || cleared) {
+    const triggerGlobalTick = (): void => {
+      if (cleared) {
         return;
       }
-      intervalCallback();
+      callbacks[0]?.();
     };
 
     const reaper = startIdleProviderSessionReaper({
@@ -1029,17 +1037,27 @@ describe("createHostDaemonApp", () => {
       nowMs: () => nowMs,
       runtimeManager: {
         reapIdleProviderSessions,
+        reapOptedInIdleProviderSessions,
       },
       setIntervalFn,
     });
 
-    expect(setIntervalFn).toHaveBeenCalledWith(expect.any(Function), 300_000);
-    expect(timer.unref).toHaveBeenCalledTimes(1);
+    expect(setIntervalFn).toHaveBeenNthCalledWith(
+      1,
+      expect.any(Function),
+      300_000,
+    );
+    expect(setIntervalFn).toHaveBeenNthCalledWith(
+      2,
+      expect.any(Function),
+      5_000,
+    );
+    expect(timer.unref).toHaveBeenCalledTimes(2);
 
-    triggerTick();
+    triggerGlobalTick();
     expect(reapIdleProviderSessions).not.toHaveBeenCalled();
     reaper.setTimeoutMinutes(5);
-    triggerTick();
+    triggerGlobalTick();
     await settleReaperPromiseChain();
     expect(reapIdleProviderSessions).toHaveBeenCalledTimes(1);
     expect(reapIdleProviderSessions).toHaveBeenNthCalledWith(1, {
@@ -1049,7 +1067,7 @@ describe("createHostDaemonApp", () => {
 
     nowMs = 2_000;
     reaper.setTimeoutMinutes(60);
-    triggerTick();
+    triggerGlobalTick();
     expect(reapIdleProviderSessions).toHaveBeenCalledTimes(1);
 
     firstReap.resolve({
@@ -1079,7 +1097,7 @@ describe("createHostDaemonApp", () => {
       "Reaped idle provider sessions",
     );
 
-    triggerTick();
+    triggerGlobalTick();
     await settleReaperPromiseChain();
     expect(reapIdleProviderSessions).toHaveBeenCalledTimes(2);
     expect(reapIdleProviderSessions).toHaveBeenNthCalledWith(2, {
@@ -1094,7 +1112,7 @@ describe("createHostDaemonApp", () => {
     );
 
     reaper.setTimeoutMinutes(0);
-    triggerTick();
+    triggerGlobalTick();
     await settleReaperPromiseChain();
     expect(reapIdleProviderSessions).toHaveBeenNthCalledWith(3, {
       idleForMs: 0,
@@ -1102,9 +1120,89 @@ describe("createHostDaemonApp", () => {
     });
 
     reaper.stop();
-    expect(timer.clear).toHaveBeenCalledTimes(1);
-    triggerTick();
+    expect(timer.clear).toHaveBeenCalledTimes(2);
+    triggerGlobalTick();
     expect(reapIdleProviderSessions).toHaveBeenCalledTimes(3);
+  });
+
+  it("sweeps opted-in providers on the short cadence independently of the global sweep", async () => {
+    const logger = createLogger();
+    const globalReap =
+      createDeferredPromise<RuntimeManagerReapIdleProviderSessionsResult>();
+    const reapIdleProviderSessions = vi.fn(
+      (): Promise<RuntimeManagerReapIdleProviderSessionsResult> =>
+        globalReap.promise,
+    );
+    const reapOptedInIdleProviderSessions = vi.fn(
+      async (): Promise<RuntimeManagerReapIdleProviderSessionsResult> => ({
+        reapedSessions: [],
+      }),
+    );
+    let nowMs = 5_000;
+    const callbacks: Array<() => void> = [];
+    let stopped = false;
+    const timer: ReturnType<
+      StartIdleProviderSessionReaperArgsForTest["setIntervalFn"]
+    > = {
+      clear: vi.fn(() => {
+        stopped = true;
+      }),
+      unref: vi.fn(),
+    };
+    const setIntervalFn = vi.fn<
+      StartIdleProviderSessionReaperArgsForTest["setIntervalFn"]
+    >((callback, _intervalMs) => {
+      callbacks.push(callback);
+      return timer;
+    });
+
+    const reaper = startIdleProviderSessionReaper({
+      logger,
+      nowMs: () => nowMs,
+      runtimeManager: {
+        reapIdleProviderSessions,
+        reapOptedInIdleProviderSessions,
+      },
+      setIntervalFn,
+    });
+    const triggerGlobalTick = (): void => {
+      if (stopped) {
+        return;
+      }
+      callbacks[0]?.();
+    };
+    const triggerFastTick = (): void => {
+      if (stopped) {
+        return;
+      }
+      callbacks[1]?.();
+    };
+
+    triggerFastTick();
+    expect(reapOptedInIdleProviderSessions).toHaveBeenCalledTimes(1);
+    expect(reapOptedInIdleProviderSessions).toHaveBeenNthCalledWith(1, {
+      nowMs: 5_000,
+    });
+    expect(reapIdleProviderSessions).not.toHaveBeenCalled();
+    await settleReaperPromiseChain();
+
+    nowMs = 6_000;
+    reaper.setTimeoutMinutes(30);
+    triggerGlobalTick();
+    expect(reapIdleProviderSessions).toHaveBeenCalledTimes(1);
+    triggerFastTick();
+    expect(reapOptedInIdleProviderSessions).toHaveBeenCalledTimes(2);
+    expect(reapOptedInIdleProviderSessions).toHaveBeenNthCalledWith(2, {
+      nowMs: 6_000,
+    });
+
+    globalReap.resolve({ reapedSessions: [] });
+    await settleReaperPromiseChain();
+
+    reaper.stop();
+    expect(timer.clear).toHaveBeenCalledTimes(2);
+    triggerFastTick();
+    expect(reapOptedInIdleProviderSessions).toHaveBeenCalledTimes(2);
   });
 
   it("reconnects through the server connection when event posting sees an inactive session", async () => {

@@ -328,6 +328,9 @@ export function createFakeRuntime() {
     async reapIdleProviderSessions() {
       return { reapedSessions: [] };
     },
+    async reapOptedInIdleProviderSessions() {
+      return { reapedSessions: [] };
+    },
     hasThread(threadId) {
       return providerSessionsByThreadId.has(threadId);
     },

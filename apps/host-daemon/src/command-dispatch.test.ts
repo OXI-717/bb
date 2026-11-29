@@ -180,6 +180,9 @@ function createRuntime(): FakeDispatchRuntime {
         ? { providerId: "fake", providerThreadId: "provider-thread-1" }
         : null,
     reapIdleProviderSessions: vi.fn(async () => ({ reapedSessions: [] })),
+    reapOptedInIdleProviderSessions: vi.fn(async () => ({
+      reapedSessions: [],
+    })),
     hasThread: (threadId) => hostedThreadIds.has(threadId),
     getLiveThreadIds: vi.fn(() => [...activeTurnsByThreadId.keys()]),
     hasOpenBackgroundWork: () => false,

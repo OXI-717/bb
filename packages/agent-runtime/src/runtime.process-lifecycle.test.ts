@@ -802,6 +802,7 @@ describe("createAgentRuntime process lifecycle", () => {
     events: ThreadEvent[];
     scripted?: ScriptedEchoLaunchScript;
     env?: Record<string, string>;
+    launchProviderOptions?: AgentRuntimeBridgeLaunch["providerOptions"];
   }) {
     const processLog = createScriptedEchoProcessLog();
     const processExits: AgentRuntimeProcessExitInfo[] = [];
@@ -815,6 +816,9 @@ describe("createAgentRuntime process lifecycle", () => {
       launch: {
         pluginId: "provider-codex",
         scripted: { ...CODEX_SCRIPT, ...args.scripted },
+        ...(args.launchProviderOptions === undefined
+          ? {}
+          : { providerOptions: args.launchProviderOptions }),
       },
     });
     return { processLog, processExits, runtime };
@@ -1181,6 +1185,183 @@ describe("createAgentRuntime process lifecycle", () => {
             line.endsWith(`:t1:${initialSession.providerThreadId}`),
         ),
       ).toBe(true);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it("reaps an opted-in idle session at its short timeout and resumes the same provider session", async () => {
+    const events: ThreadEvent[] = [];
+    const { processExits, runtime } = createCodexRuntime({
+      events,
+      launchProviderOptions: { idleSessionTimeoutSeconds: 20 },
+    });
+    try {
+      await runtime.startThread({
+        environmentId: "env-1",
+        threadId: "t1",
+        projectId: "p1",
+        providerId: "codex",
+        options: fullRuntimeOptions,
+      });
+      const initialSession = runtime.getProviderSession("t1");
+      if (!initialSession) {
+        throw new Error("Expected a codex session");
+      }
+      await runtime.runTurn({
+        additionalWorkspaceWriteRoots: [],
+        clientRequestId: "creq_2222222274",
+        threadId: "t1",
+        input: [promptTextInput({ text: "before short reap" })],
+        options: fullRuntimeOptions,
+      });
+      await waitForThreadAgentMessageText({
+        events,
+        providerId: "codex",
+        runtime,
+        text: "before short reap",
+        threadId: "t1",
+      });
+
+      const belowThreshold = await runtime.reapOptedInIdleProviderSessions({
+        nowMs: Date.now() + 19 * 1000,
+      });
+      expect(belowThreshold.reapedSessions).toEqual([]);
+      expect(runtime.hasThread("t1")).toBe(true);
+      expect(processExits).toHaveLength(0);
+
+      const result = await runtime.reapOptedInIdleProviderSessions({
+        nowMs: Date.now() + 21 * 1000,
+      });
+      const reapedSession = result.reapedSessions[0];
+      if (!reapedSession) {
+        throw new Error("Expected the opted-in idle session to be reaped");
+      }
+      expect(result.reapedSessions).toHaveLength(1);
+      expect(reapedSession).toMatchObject({
+        providerId: "codex",
+        providerThreadId: initialSession.providerThreadId,
+        threadId: "t1",
+      });
+      expect(reapedSession.idleForMs).toBeGreaterThanOrEqual(20 * 1000);
+      expect(runtime.hasThread("t1")).toBe(false);
+      expect(processExits).toEqual([
+        expect.objectContaining({ providerId: "codex", expected: true }),
+      ]);
+
+      await runtime.resumeThread({
+        environmentId: "env-1",
+        threadId: "t1",
+        projectId: "p1",
+        providerId: "codex",
+        providerThreadId: initialSession.providerThreadId,
+        options: fullRuntimeOptions,
+      });
+      await runtime.runTurn({
+        additionalWorkspaceWriteRoots: [],
+        clientRequestId: "creq_2222222275",
+        threadId: "t1",
+        input: [promptTextInput({ text: "after short reap" })],
+        options: fullRuntimeOptions,
+      });
+      await waitForThreadAgentMessageText({
+        events,
+        providerId: "codex",
+        runtime,
+        text: "after short reap",
+        threadId: "t1",
+      });
+      expect(processExits).toHaveLength(1);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it("does not reap an opted-in thread process while a turn is active", async () => {
+    const events: ThreadEvent[] = [];
+    const { processLog, runtime } = createCodexRuntime({
+      events,
+      launchProviderOptions: { idleSessionTimeoutSeconds: 20 },
+    });
+    try {
+      await runtime.startThread({
+        environmentId: "env-1",
+        threadId: "t1",
+        projectId: "p1",
+        providerId: "codex",
+        options: fullRuntimeOptions,
+      });
+      await runtime.runTurn({
+        additionalWorkspaceWriteRoots: [],
+        clientRequestId: "creq_2222222272",
+        threadId: "t1",
+        input: [promptTextInput({ text: "hold_turn" })],
+        options: fullRuntimeOptions,
+      });
+      const { turnId } = await waitForThreadTurnStarted({
+        events,
+        providerId: "codex",
+        runtime,
+        threadId: "t1",
+      });
+      expect(runtime.getActiveTurnId("t1")).toBe(turnId);
+      const firstResult = await runtime.reapOptedInIdleProviderSessions({
+        nowMs: Date.now() + 60 * 60 * 1000,
+      });
+      const secondResult = await runtime.reapOptedInIdleProviderSessions({
+        nowMs: Date.now() + 60 * 60 * 1000,
+      });
+      expect(firstResult.reapedSessions).toEqual([]);
+      expect(secondResult.reapedSessions).toEqual([]);
+      expect(runtime.hasThread("t1")).toBe(true);
+      expect(stoppedProcessPids(tracker, processLog.read())).toHaveLength(0);
+    } finally {
+      await runtime.shutdown();
+    }
+  });
+
+  it("leaves sessions without the opt-in to the global sweep", async () => {
+    const events: ThreadEvent[] = [];
+    const { runtime } = createCodexRuntime({ events });
+    try {
+      await runtime.startThread({
+        environmentId: "env-1",
+        threadId: "t1",
+        projectId: "p1",
+        providerId: "codex",
+        options: fullRuntimeOptions,
+      });
+      await runtime.runTurn({
+        additionalWorkspaceWriteRoots: [],
+        clientRequestId: "creq_2222222273",
+        threadId: "t1",
+        input: [promptTextInput({ text: "not opted in" })],
+        options: fullRuntimeOptions,
+      });
+      await waitForThreadAgentMessageText({
+        events,
+        providerId: "codex",
+        runtime,
+        text: "not opted in",
+        threadId: "t1",
+      });
+
+      const fastResult = await runtime.reapOptedInIdleProviderSessions({
+        nowMs: Date.now() + 31 * 60 * 1000,
+      });
+      expect(fastResult.reapedSessions).toEqual([]);
+      expect(runtime.hasThread("t1")).toBe(true);
+
+      const globalResult = await runtime.reapIdleProviderSessions({
+        idleForMs: 30 * 60 * 1000,
+        nowMs: Date.now() + 31 * 60 * 1000,
+      });
+      expect(globalResult.reapedSessions).toHaveLength(1);
+      expect(globalResult.reapedSessions[0]).toMatchObject({
+        providerId: "codex",
+        threadId: "t1",
+      });
+      expect(runtime.hasThread("t1")).toBe(false);
     } finally {
       await runtime.shutdown();
     }

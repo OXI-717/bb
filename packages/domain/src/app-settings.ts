@@ -17,6 +17,16 @@ export const idleProviderSessionTimeoutMinutesSchema = z.literal(
   IDLE_PROVIDER_SESSION_TIMEOUT_MINUTES,
 );
 
+export const IDLE_SESSION_TIMEOUT_SECONDS_MIN = 1;
+
+export const IDLE_SESSION_TIMEOUT_SECONDS_MAX = 3600;
+
+export const idleSessionTimeoutSecondsSchema = z
+  .number()
+  .int()
+  .min(IDLE_SESSION_TIMEOUT_SECONDS_MIN)
+  .max(IDLE_SESSION_TIMEOUT_SECONDS_MAX);
+
 export const managedBranchPrefixSchema = z
   .string()
   .max(MANAGED_BRANCH_PREFIX_MAX_LENGTH)

@@ -74,6 +74,9 @@ export function acpProviderDeclaration(
       ...(agent.primaryModels === undefined
         ? {}
         : { primaryModels: [...agent.primaryModels] }),
+      ...(agent.idleSessionTimeoutSeconds === undefined
+        ? {}
+        : { idleSessionTimeoutSeconds: agent.idleSessionTimeoutSeconds }),
       acpLaunchSpec: { ...agent.launch },
     },
     models: { scope: agent.modelCatalogScope ?? "host" },

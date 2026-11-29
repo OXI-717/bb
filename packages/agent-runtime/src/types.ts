@@ -270,6 +270,14 @@ export interface ReapIdleProviderSessionsResult {
   reapedSessions: ReapedIdleProviderSession[];
 }
 
+export interface ReapOptedInIdleProviderSessionsArgs {
+  nowMs: number;
+  runThreadExclusive?: (
+    threadId: string,
+    work: () => Promise<ReapedIdleProviderSession | null>,
+  ) => Promise<ReapedIdleProviderSession | null>;
+}
+
 export interface ReconfigureSkillRootsArgs {
   skillRoots: readonly AgentRuntimeSkillRoot[];
 }
@@ -357,7 +365,9 @@ export interface AgentRuntime {
 
   clearThreadGoal(args: ClearThreadGoalArgs): Promise<{ cleared: boolean }>;
 
-  stopBackgroundTask(args: StopBackgroundTaskArgs): Promise<{ stopped: boolean }>;
+  stopBackgroundTask(
+    args: StopBackgroundTaskArgs,
+  ): Promise<{ stopped: boolean }>;
 
   renameThread(args: RenameThreadArgs): Promise<void>;
 
@@ -399,6 +409,10 @@ export interface AgentRuntime {
 
   reapIdleProviderSessions(
     args: ReapIdleProviderSessionsArgs,
+  ): Promise<ReapIdleProviderSessionsResult>;
+
+  reapOptedInIdleProviderSessions(
+    args: ReapOptedInIdleProviderSessionsArgs,
   ): Promise<ReapIdleProviderSessionsResult>;
 
   hasThread(threadId: string): boolean;

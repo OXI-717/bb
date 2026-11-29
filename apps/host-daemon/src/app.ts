@@ -26,6 +26,7 @@ import type {
 import {
   RuntimeManager,
   type RuntimeManagerReapIdleProviderSessionsArgs,
+  type RuntimeManagerReapOptedInIdleProviderSessionsArgs,
   type RuntimeManagerReapIdleProviderSessionsResult,
   type RuntimeManagerOptions,
 } from "./runtime-manager.js";
@@ -79,6 +80,8 @@ interface SessionState {
 const INTERACTIVE_INTERRUPT_RETRY_DELAY_MS = 1_000;
 const INTERACTIVE_INTERRUPT_MAX_RETRY_DELAY_MS = 60_000;
 const IDLE_PROVIDER_SESSION_REAP_INTERVAL_MS = 5 * 60 * 1000;
+
+const IDLE_PROVIDER_SESSION_REAP_FAST_INTERVAL_MS = 5 * 1000;
 const RUNTIME_SHELL_ENV_REFRESH_TTL_MS = 10_000;
 const ENDED_INTERACTIVE_REQUEST_REASON =
   "The question was closed while the host was disconnected";
@@ -126,6 +129,9 @@ interface IdleProviderSessionReaper {
 interface IdleProviderSessionReaperRuntimeManager {
   reapIdleProviderSessions(
     args: RuntimeManagerReapIdleProviderSessionsArgs,
+  ): Promise<RuntimeManagerReapIdleProviderSessionsResult>;
+  reapOptedInIdleProviderSessions(
+    args: RuntimeManagerReapOptedInIdleProviderSessionsArgs,
   ): Promise<RuntimeManagerReapIdleProviderSessionsResult>;
 }
 
@@ -197,17 +203,15 @@ export function startIdleProviderSessionReaper(
   args: StartIdleProviderSessionReaperArgs,
 ): IdleProviderSessionReaper {
   let timeoutMinutes: number | null = null;
-  let running = false;
-  const timer = args.setIntervalFn(() => {
-    if (running || timeoutMinutes === null) {
+  const startSweep = (
+    state: { running: boolean },
+    reap: () => Promise<RuntimeManagerReapIdleProviderSessionsResult>,
+  ): void => {
+    if (state.running) {
       return;
     }
-    running = true;
-    void args.runtimeManager
-      .reapIdleProviderSessions({
-        idleForMs: timeoutMinutes * 60_000,
-        nowMs: args.nowMs(),
-      })
+    state.running = true;
+    void reap()
       .then((result) => {
         if (result.reapedSessions.length === 0) {
           return;
@@ -234,16 +238,39 @@ export function startIdleProviderSessionReaper(
         );
       })
       .finally(() => {
-        running = false;
+        state.running = false;
       });
+  };
+  const globalSweepState = { running: false };
+  const timer = args.setIntervalFn(() => {
+    const minutes = timeoutMinutes;
+    if (minutes === null) {
+      return;
+    }
+    startSweep(globalSweepState, () =>
+      args.runtimeManager.reapIdleProviderSessions({
+        idleForMs: minutes * 60_000,
+        nowMs: args.nowMs(),
+      }),
+    );
   }, IDLE_PROVIDER_SESSION_REAP_INTERVAL_MS);
   timer.unref();
+  const optedInSweepState = { running: false };
+  const fastTimer = args.setIntervalFn(() => {
+    startSweep(optedInSweepState, () =>
+      args.runtimeManager.reapOptedInIdleProviderSessions({
+        nowMs: args.nowMs(),
+      }),
+    );
+  }, IDLE_PROVIDER_SESSION_REAP_FAST_INTERVAL_MS);
+  fastTimer.unref();
   return {
     setTimeoutMinutes(value) {
       timeoutMinutes = value;
     },
     stop() {
       timer.clear();
+      fastTimer.clear();
     },
   };
 }

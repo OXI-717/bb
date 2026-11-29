@@ -1,6 +1,7 @@
 import path from "node:path";
 import { z } from "zod";
 import {
+  idleSessionTimeoutSecondsSchema,
   normalizeProviderThreadNameEvent,
   toProviderExternalThreadName,
 } from "@bb/domain";
@@ -941,6 +942,49 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
       providerThreadId,
       runtimeConfig,
       threadId: args.threadId,
+    };
+  }
+
+  function threadIdleSessionTimeoutSeconds(
+    config: ThreadRuntimeConfig,
+  ): number | null {
+    const parsed = idleSessionTimeoutSecondsSchema.safeParse(
+      config.bridgeLaunch.providerOptions["idleSessionTimeoutSeconds"],
+    );
+    return parsed.success ? parsed.data : null;
+  }
+
+  async function releaseIdleProviderSession(
+    candidate: ReapIdleProviderSessionCandidate,
+    nowMs: number,
+  ): Promise<ReapedIdleProviderSession | null> {
+    try {
+      providerProcesses.requireProviderProcess({
+        processKey: candidate.runtimeConfig.processKey,
+        providerId: candidate.runtimeConfig.providerId,
+      });
+    } catch {
+      return null;
+    }
+    if (backgroundWorkState.hasOpenThreadWork(candidate.threadId)) {
+      return null;
+    }
+
+    try {
+      await runtime.stopThread({ threadId: candidate.threadId });
+    } catch (error) {
+      options.onStderr?.(
+        `Provider session release failed for ${candidate.threadId}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+      return null;
+    }
+    return {
+      idleForMs: Math.max(0, nowMs - candidate.idleSinceMs),
+      providerId: candidate.runtimeConfig.providerId,
+      providerThreadId: candidate.providerThreadId,
+      threadId: candidate.threadId,
     };
   }
 
@@ -2720,35 +2764,52 @@ export function createAgentRuntime(options: AgentRuntimeOptions): AgentRuntime {
           if (!candidate) {
             return null;
           }
+          return releaseIdleProviderSession(candidate, nowMs);
+        };
+        const reaped = runThreadExclusive
+          ? await runThreadExclusive(threadId, release)
+          : await release();
+        if (reaped) {
+          reapedSessions.push(reaped);
+        }
+      }
 
-          try {
-            providerProcesses.requireProviderProcess({
-              processKey: candidate.runtimeConfig.processKey,
-              providerId: candidate.runtimeConfig.providerId,
-            });
-          } catch {
-            return null;
-          }
-          if (backgroundWorkState.hasOpenThreadWork(candidate.threadId)) {
-            return null;
-          }
+      return { reapedSessions };
+    },
 
-          try {
-            await runtime.stopThread({ threadId: candidate.threadId });
-          } catch (error) {
-            options.onStderr?.(
-              `Provider session release failed for ${candidate.threadId}: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            );
+    async reapOptedInIdleProviderSessions({ nowMs, runThreadExclusive }) {
+      const reapedSessions: ReapedIdleProviderSession[] = [];
+      for (const [threadId, config] of [...threadRuntimeConfigs.entries()]) {
+        const timeoutSeconds = threadIdleSessionTimeoutSeconds(config);
+        if (timeoutSeconds === null) {
+          continue;
+        }
+        const idleSinceMs = idleProviderSessionSinceMsByThreadId.get(threadId);
+        if (
+          idleSinceMs === undefined ||
+          nowMs - idleSinceMs < timeoutSeconds * 1_000
+        ) {
+          continue;
+        }
+        const release = async (): Promise<ReapedIdleProviderSession | null> => {
+          const currentConfig = threadRuntimeConfigs.get(threadId);
+          if (currentConfig === undefined) {
             return null;
           }
-          return {
-            idleForMs: Math.max(0, nowMs - candidate.idleSinceMs),
-            providerId: candidate.runtimeConfig.providerId,
-            providerThreadId: candidate.providerThreadId,
-            threadId: candidate.threadId,
-          };
+          const currentTimeoutSeconds =
+            threadIdleSessionTimeoutSeconds(currentConfig);
+          if (currentTimeoutSeconds === null) {
+            return null;
+          }
+          const candidate = findReapableIdleProviderSession({
+            idleForMs: currentTimeoutSeconds * 1_000,
+            nowMs,
+            threadId,
+          });
+          if (!candidate) {
+            return null;
+          }
+          return releaseIdleProviderSession(candidate, nowMs);
         };
         const reaped = runThreadExclusive
           ? await runThreadExclusive(threadId, release)

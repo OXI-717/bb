@@ -104,6 +104,58 @@ describe("resolveConfiguredAcpAgents", () => {
       { user: [".amp/skills"], project: [".amp"] },
     );
   });
+
+  it("carries an opt-in idle session timeout into the bridge options", () => {
+    const resolved = resolveConfiguredAcpAgents({
+      settingValue: JSON.stringify([
+        {
+          id: "amp",
+          displayName: "Amp",
+          command: "amp",
+          idleSessionTimeoutSeconds: 20,
+        },
+      ]),
+      reservedProviderIds: reserved,
+      shippedAgents: KNOWN_ACP_AGENTS,
+    });
+
+    const agent = onlyAgent(resolved);
+    expect(resolved.warnings).toEqual([]);
+    expect(agent.idleSessionTimeoutSeconds).toBe(20);
+    const declaration = acpProviderDeclaration(agent);
+    expect(
+      declaration.experimental_bridgeOptions?.idleSessionTimeoutSeconds,
+    ).toBe(20);
+
+    const withoutOptIn = resolveConfiguredAcpAgents({
+      settingValue: JSON.stringify([amp("Amp", "amp")]),
+      reservedProviderIds: reserved,
+      shippedAgents: KNOWN_ACP_AGENTS,
+    });
+    expect(
+      acpProviderDeclaration(onlyAgent(withoutOptIn))
+        .experimental_bridgeOptions,
+    ).not.toHaveProperty("idleSessionTimeoutSeconds");
+  });
+
+  it("drops an entry whose idle session timeout is out of range", () => {
+    for (const invalid of [0, 3601, 20.5, "20", null]) {
+      const resolved = resolveConfiguredAcpAgents({
+        settingValue: JSON.stringify([
+          {
+            id: "amp",
+            displayName: "Amp",
+            command: "amp",
+            idleSessionTimeoutSeconds: invalid,
+          },
+        ]),
+        reservedProviderIds: reserved,
+        shippedAgents: KNOWN_ACP_AGENTS,
+      });
+      expect(resolved.agents).toEqual([]);
+      expect(resolved.warnings).toHaveLength(1);
+    }
+  });
 });
 
 describe("a configured entry that replaces a shipped agent", () => {
