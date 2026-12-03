@@ -2276,6 +2276,10 @@ function createFakePluginHostInternal(
       return record.execute(parsed.value, {
         threadId: ctx?.threadId ?? "thread-test",
         projectId: ctx?.projectId ?? "project-test",
+        experimental_turn: ctx?.experimental_turn ?? {
+          id: "turn-test",
+          input: { kind: "unresolved" },
+        },
         signal: ctx?.signal ?? new AbortController().signal,
       });
     },

@@ -14,6 +14,7 @@ import {
 } from "../services/plugins/plugin-agent-contributions.js";
 import { deliverDetachedToolResult } from "../services/plugins/detached-tool-result-delivery.js";
 import { requirePluginToolCallRegistry } from "../services/plugins/plugin-tool-calls.js";
+import { resolveToolCallTurnInput } from "../services/plugins/tool-call-turn-input.js";
 import {
   handleUpdateEnvironmentDirectoryToolCall,
   UPDATE_ENVIRONMENT_DIRECTORY_TOOL_NAME,
@@ -107,6 +108,14 @@ export function registerInternalToolCallRoutes(app: Hono, deps: AppDeps): void {
               ctx: {
                 threadId: thread.id,
                 projectId: thread.projectId,
+                experimental_turn: {
+                  id: payload.turnId,
+                  input: resolveToolCallTurnInput(deps.db, {
+                    threadId: thread.id,
+                    turnId: payload.turnId,
+                    providerThreadId: payload.providerThreadId,
+                  }),
+                },
                 signal,
               },
             }),

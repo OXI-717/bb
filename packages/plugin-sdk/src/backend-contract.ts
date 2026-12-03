@@ -1250,6 +1250,25 @@ export interface PluginAgentToolContext {
   threadId: string;
   projectId: string;
   /**
+   * Invocation turn from the authenticated daemon and the attribution of bb
+   * inputs accepted into that turn when the call reached the server. Mixed
+   * attribution identifies different sources. An unresolved result indicates
+   * incomplete data, including pending delivery, retries, and groups whose
+   * individual sources were not recorded. No result grants authority or
+   * verifies human presence. Require separate authorization for privileged
+   * actions and fail closed for mixed or unresolved input.
+   */
+  readonly experimental_turn: {
+    readonly id: string;
+    readonly input:
+      | {
+          readonly kind: "attributed";
+          readonly initiator: "user" | "agent" | "system";
+          readonly senderThreadId: string | null;
+        }
+      | { readonly kind: "mixed" | "unresolved" };
+  };
+  /**
    * Aborts when the tool-call request is cancelled, the thread is stopped or
    * deleted, or this plugin is disposed. Opening a form with `bb.ui.requestInput`
    * detaches the call from its request: the agent receives a waiting notice,

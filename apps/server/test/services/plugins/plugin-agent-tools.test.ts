@@ -3,9 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
-import { type DbConnection } from "@bb/db";
+import { getLatestThreadSequence, type DbConnection } from "@bb/db";
 import { createMigratedConnection } from "@bb/db/testing";
-import { encodeClientTurnRequestIdNumber } from "@bb/domain";
+import {
+  encodeClientTurnRequestIdNumber,
+  threadScope,
+  turnScope,
+  type TurnRequestEventData,
+} from "@bb/domain";
 import type { Logger } from "@bb/logger";
 import { RESERVED_AGENT_TOOL_NAMES } from "@get-bb/plugin-sdk/internal/host-policy";
 import { createAiServiceRegistry } from "../../../src/services/ai/ai-service-registry.js";
@@ -24,9 +29,11 @@ import { readJson } from "../../helpers/json.js";
 import { textInput } from "../../helpers/prompt-input.js";
 import {
   seedEnvironment,
+  seedEvent,
   seedHostSession,
   seedProjectWithSource,
   seedThread,
+  seedTurnStarted,
 } from "../../helpers/seed.js";
 import {
   createTestAppHarness,
@@ -178,6 +185,10 @@ describe("bb.agents.registerTool", () => {
     const ctx = {
       threadId: "thr_1",
       projectId: "proj_1",
+      experimental_turn: {
+        id: "turn-test",
+        input: { kind: "unresolved" as const },
+      },
       signal: new AbortController().signal,
     };
     const alpha = service.findAgentTool("alpha_tool")!;
@@ -223,6 +234,10 @@ describe("bb.agents.registerTool", () => {
     const ctx = {
       threadId: "thr_1",
       projectId: "proj_1",
+      experimental_turn: {
+        id: "turn-test",
+        input: { kind: "unresolved" as const },
+      },
       signal: new AbortController().signal,
     };
     const found = service.findAgentTool("search_issues")!;
@@ -1202,5 +1217,153 @@ describe("internal tool-call dispatch to plugin tools", () => {
         await rm(pluginsDir, { recursive: true, force: true });
       }
     });
+  });
+});
+
+it("reports delivered input attribution for the authenticated tool call's turn", async () => {
+  await withTestHarness(async (harness) => {
+    const rootDir = await writePlugin(harness.config.dataDir, {
+      name: "bb-plugin-input-attribution",
+      serverSource: `
+        export default function plugin(bb: any) {
+          bb.agents.registerTool({
+            name: "inspect_turn",
+            description: "Reports the invocation's turn and input",
+            parameters: { type: "object" },
+            execute: (_params: any, ctx: any) => JSON.stringify(ctx.experimental_turn) ?? "missing",
+          });
+        }
+      `,
+    });
+    expect((await harness.pluginService.installPath(rootDir)).status).toBe(
+      "running",
+    );
+
+    const { session } = seedHostSession(harness.deps);
+    const { project } = seedProjectWithSource(harness.deps, {
+      hostId: session.hostId,
+    });
+    const environment = seedEnvironment(harness.deps, {
+      hostId: session.hostId,
+      projectId: project.id,
+      path: join(harness.config.dataDir, "workspace"),
+    });
+    const thread = seedThread(harness.deps, {
+      projectId: project.id,
+      environmentId: environment.id,
+      status: "active",
+    });
+    const sender = seedThread(harness.deps, {
+      projectId: project.id,
+      environmentId: environment.id,
+    });
+    const threadId = thread.id;
+    const turnId = "active-turn";
+    const providerThreadId = "fixture-provider-thread";
+    const nextSequence = () =>
+      getLatestThreadSequence(harness.deps.db, { threadId }) + 1;
+    const seedRequest = (overrides: Partial<TurnRequestEventData> = {}) => {
+      const sequence = nextSequence();
+      const requestId = encodeClientTurnRequestIdNumber({ value: sequence });
+      seedEvent(harness.deps, {
+        threadId,
+        environmentId: environment.id,
+        sequence,
+        scope: threadScope(),
+        type: "client/turn/requested",
+        data: {
+          direction: "outbound",
+          requestId,
+          input: textInput("Example"),
+          target: { kind: "new-turn" },
+          initiator: "user",
+          senderThreadId: null,
+          request: { method: "turn/start", params: {} },
+          source: "tell",
+          execution: {
+            model: "test-model",
+            reasoningLevel: "medium",
+            serviceTier: "default",
+            permissionMode: "accept-edits",
+            source: "client/turn/requested",
+          },
+          ...overrides,
+        },
+      });
+      return requestId;
+    };
+    const accept = (clientRequestId: ReturnType<typeof seedRequest>) =>
+      seedEvent(harness.deps, {
+        threadId,
+        environmentId: environment.id,
+        sequence: nextSequence(),
+        providerThreadId,
+        scope: turnScope(turnId),
+        type: "turn/input/accepted",
+        data: { clientRequestId, providerThreadId },
+      });
+    const reported = async (callTurnId = turnId) => {
+      const response = await harness.app.request(
+        "/internal/session/tool-call",
+        {
+          method: "POST",
+          headers: internalAuthHeaders(harness),
+          body: JSON.stringify({
+            sessionId: session.id,
+            threadId,
+            providerThreadId,
+            turnId: callTurnId,
+            callId: "fixture-call",
+            tool: "inspect_turn",
+            arguments: {},
+          }),
+        },
+      );
+      expect(response.status).toBe(200);
+      const result = await readJson(response);
+      expect(result).toMatchObject({ success: true });
+      return result;
+    };
+    const expectInput = async (input: object, callTurnId = turnId) => {
+      await expect(reported(callTurnId)).resolves.toEqual({
+        success: true,
+        contentItems: [
+          {
+            type: "inputText",
+            text: JSON.stringify({ id: callTurnId, input }),
+          },
+        ],
+      });
+    };
+
+    const root = seedRequest();
+    seedTurnStarted(harness.deps, {
+      threadId,
+      turnId,
+      providerThreadId,
+      environmentId: environment.id,
+    });
+    await expectInput({ kind: "unresolved" });
+    accept(root);
+    await expectInput({
+      kind: "attributed",
+      initiator: "user",
+      senderThreadId: null,
+    });
+    await expectInput({ kind: "unresolved" }, "unknown-turn");
+
+    const steer = seedRequest({
+      target: { kind: "steer", expectedTurnId: turnId },
+      initiator: "agent",
+      senderThreadId: sender.id,
+    });
+    await expectInput({ kind: "unresolved" });
+    accept(steer);
+    await expectInput({ kind: "mixed" });
+
+    accept(
+      seedRequest({ inputGroups: [textInput("First"), textInput("Second")] }),
+    );
+    await expectInput({ kind: "unresolved" });
   });
 });

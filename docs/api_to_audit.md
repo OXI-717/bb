@@ -14,6 +14,22 @@ question.
 [provider-bridge-protocol.md](provider-bridge-protocol.md). An entry without
 a "Docs:" line has no owning doc, so it keeps the essential contract itself.
 
+## Native tool invocation turn (`PluginAgentToolContext.experimental_turn`)
+
+`experimental_turn.id` is the turn ID carried by the authenticated daemon
+tool-call route. `input` summarizes bb input accepted into that turn as of
+the call. The resolver joins delivery receipts to stored requests, including
+steers. It reports mixed attribution when initiators or sender threads differ,
+and unresolved attribution when delivery is pending, the receipts cannot be
+matched, or a retry or grouped request lacks per-input attribution. Neither
+attribution nor the daemon's identity proves that a human authorized a tool
+call.
+
+Core caller: `apps/server/src/internal/tool-calls.ts`. Docs: the Agent tools &
+skills surface in Plugin Guide. Stabilize after agreeing how grouped, retried,
+and inter-server inputs retain individual origins and after validating tool
+call ordering across providers.
+
 ## Host paths (`@get-bb/plugin-sdk`)
 
 `experimental_normalizeHostPath(path)`,
