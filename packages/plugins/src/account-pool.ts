@@ -1,1 +1,5 @@
-export { PoolRoute, type PluginRoute } from "bb-plugin-account-pool/contract";
+export {
+  PoolProviders,
+  PoolRoute,
+  type PluginRoute,
+} from "bb-plugin-account-pool/contract";

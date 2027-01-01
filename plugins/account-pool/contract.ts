@@ -43,3 +43,24 @@ export const PoolRoute = defineService(
       "Account Pooler routes for plugins that call a provider's model API from inside the bb server.",
   },
 );
+
+export const PoolProviders = defineService(
+  "account-pool/providers",
+  {
+    list: method({
+      output: z.array(z.object({ provider: z.string().min(1) })),
+      description:
+        "The model providers a pool can route, by their id in pi's model catalog, such as zai. Being listed does not mean that an account can serve now.",
+    }),
+    route: method({
+      input: z.object({ provider: z.string().min(1) }).strict(),
+      output: pluginRouteSchema,
+      description:
+        "A route through the pool for one listed provider: one base URL for all of its chat APIs in pi's catalog, and a token. The harness puts this base URL in the place of the base URL of each model. The client of each API adds its own path and query to it and sends the token in the usual way of that API, which is not always a bearer token. The pool tells the APIs apart by the path. The token belongs to the calling plugin. Unavailable means that the provider is not listed, its routing is off, no account can serve, or the pool cannot serve all of these APIs. Only plugins may call it.",
+    }),
+  },
+  {
+    description:
+      "More model providers of an account pool, beside Claude and ChatGPT of account-pool/route.",
+  },
+);

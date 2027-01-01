@@ -15,8 +15,9 @@ import {
   signInMethods,
 } from "./providers.js";
 import {
-  ACCOUNT_POOL_PROVIDERS,
   accountPoolProviders,
+  isPooledProvider,
+  upstreamIdOf,
   type AccountPool,
 } from "./account-pool.js";
 import { accountLabel, providerOfAccount } from "./accounts.js";
@@ -48,23 +49,22 @@ export function createSignIns(args: SignInsArgs): SignIns {
   });
   const standInUrl = args.standInUrl ?? process.env[STAND_IN_ENV];
   const wrap = args.wrapProvider ?? ((provider: Provider) => provider);
+  const direct = modelProviders();
   const offered: Provider[] = [
     ...(standInUrl === undefined || standInUrl === ""
       ? []
       : standInProviders(standInUrl)),
     ...(args.accountPool === undefined
       ? []
-      : accountPoolProviders(args.accountPool.ask).map(wrap)),
-    ...modelProviders().map(wrap),
+      : accountPoolProviders(direct, args.accountPool.ask).map(wrap)),
+    ...direct.map(wrap),
   ];
   const providers = (): readonly Provider[] => offered;
-  const pooled = new Set<string>(ACCOUNT_POOL_PROVIDERS);
-  const single = (providerId: string): boolean => pooled.has(providerId);
   const flows = createSignInFlows({
     providers,
     store,
     agentName: args.agentName,
-    single,
+    single: isPooledProvider,
   });
 
   function describe(provider: Provider): SignInProvider {
@@ -110,18 +110,17 @@ export function createSignIns(args: SignInsArgs): SignIns {
               models: first.models,
             },
       accounts,
-      multipleAccounts: !single(provider.id),
+      multipleAccounts: !isPooledProvider(provider.id),
     };
   }
 
   async function listed(): Promise<SignInProvider[]> {
-    const poolOn =
-      (await args.accountPool?.present().catch(() => false)) === true;
+    const served = new Set(await args.accountPool?.serves());
     return offered
       .filter(
         (provider) =>
-          poolOn ||
-          !pooled.has(provider.id) ||
+          !isPooledProvider(provider.id) ||
+          served.has(upstreamIdOf(provider.id)) ||
           store.accounts(provider.id).length > 0,
       )
       .map(describe);

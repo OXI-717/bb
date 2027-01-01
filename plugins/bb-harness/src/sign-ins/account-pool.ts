@@ -14,11 +14,18 @@ import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import { openaiCodexProvider } from "@earendil-works/pi-ai/providers/openai-codex";
 import type { Client } from "@get-bb/plugin";
 import type { ServerContext } from "@get-bb/plugin/server";
-import { PoolRoute, type PluginRoute } from "bb-plugin-account-pool/contract";
+import {
+  PoolProviders,
+  PoolRoute,
+  type PluginRoute,
+} from "bb-plugin-account-pool/contract";
 import { z } from "zod";
+import { accountProvider } from "./accounts.js";
 
 export const ACCOUNT_POOL_ROUTE_TTL_MS = 10 * 60 * 1_000;
 const ROUTE_TIMEOUT_MS = 10_000;
+const POOLED_PREFIX = "account-pool-";
+const NOT_POOLED: ReadonlySet<string> = new Set(["azure", "google-ai-ultra"]);
 
 export type PooledApi = "anthropic-messages" | "openai-codex-responses";
 
@@ -34,6 +41,7 @@ export interface AccountPoolRequestOptions {
 
 interface PooledProvider {
   id: string;
+  upstreamId: string;
   api: PooledApi;
   name: string;
   accounts: string;
@@ -47,6 +55,7 @@ interface PooledProvider {
 const POOLED: readonly PooledProvider[] = [
   {
     id: ACCOUNT_POOL_PROVIDER.claude,
+    upstreamId: "anthropic",
     api: "anthropic-messages",
     name: "Claude through Account Pooler",
     accounts: "Claude",
@@ -59,6 +68,7 @@ const POOLED: readonly PooledProvider[] = [
   },
   {
     id: ACCOUNT_POOL_PROVIDER.codex,
+    upstreamId: "openai-codex",
     api: "openai-codex-responses",
     name: "ChatGPT through Account Pooler",
     accounts: "Codex",
@@ -68,23 +78,37 @@ const POOLED: readonly PooledProvider[] = [
   },
 ];
 
-export const ACCOUNT_POOL_PROVIDERS = POOLED.map((pooled) => pooled.id);
+export function isPooledProvider(providerId: string): boolean {
+  return providerId.startsWith(POOLED_PREFIX);
+}
+
+export function upstreamIdOf(providerId: string): string {
+  if (!isPooledProvider(providerId)) return providerId;
+  return (
+    POOLED.find(({ id }) => id === providerId)?.upstreamId ??
+    providerId.slice(POOLED_PREFIX.length)
+  );
+}
 
 export type AccountPoolRoute = PluginRoute | { kind: "absent" };
 
 export type AskAccountPool = (
-  api: PooledApi,
+  upstreamId: string,
   signal?: AbortSignal,
 ) => Promise<AccountPoolRoute>;
 
 export interface AccountPool {
   ask: AskAccountPool;
-  present: () => Promise<boolean>;
+  serves: () => Promise<readonly string[]>;
 }
 
 export function accountPoolFrom(
   ctx: Pick<
-    ServerContext<readonly [], readonly [], readonly [typeof PoolRoute]>,
+    ServerContext<
+      readonly [],
+      readonly [],
+      readonly [typeof PoolProviders, typeof PoolRoute]
+    >,
     "inject"
   >,
 ): AccountPool {
@@ -95,15 +119,33 @@ export function accountPoolFrom(
       pool = null;
     };
   });
-  const ask: AskAccountPool = async (api, signal) => {
-    if (pool === null) return { kind: "absent" };
+  let more: Client<typeof PoolProviders> | null = null;
+  ctx.inject([PoolProviders], ({ accountPoolProviders: found }) => {
+    more = found;
+    return () => {
+      more = null;
+    };
+  });
+  const ask: AskAccountPool = async (upstreamId, signal) => {
     const timeout = AbortSignal.timeout(ROUTE_TIMEOUT_MS);
-    return pool.route(
-      { api },
-      { signal: signal ? AbortSignal.any([signal, timeout]) : timeout },
-    );
+    const options = {
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    };
+    const api = POOLED.find((entry) => entry.upstreamId === upstreamId)?.api;
+    if (pool !== null && api !== undefined) return pool.route({ api }, options);
+    if (more === null) return { kind: "absent" };
+    return more.route({ provider: upstreamId }, options);
   };
-  return { ask, present: async () => pool !== null };
+  const serves = async () => {
+    const listed = await more
+      ?.list({ signal: AbortSignal.timeout(ROUTE_TIMEOUT_MS) })
+      .catch(() => []);
+    return [
+      ...(pool === null ? [] : POOLED.map(({ upstreamId }) => upstreamId)),
+      ...(listed ?? []).map(({ provider }) => provider),
+    ];
+  };
+  return { ask, serves };
 }
 
 const credentialRouteSchema = z.object({ baseUrl: z.string().url() });
@@ -113,13 +155,15 @@ export function accountPoolBaseUrl(credential: Credential): string | undefined {
   return parsed.success ? parsed.data.baseUrl : undefined;
 }
 
+type PooledAccounts = Pick<PooledProvider, "upstreamId" | "accounts">;
+
 function routedCredential(
-  pooled: PooledProvider,
+  pooled: PooledAccounts,
   ask: AskAccountPool,
   now: () => number,
 ): (signal?: AbortSignal) => Promise<OAuthCredential> {
   return async (signal) => {
-    const route = await ask(pooled.api, signal);
+    const route = await ask(pooled.upstreamId, signal);
     if (route.kind === "absent") {
       throw new Error(
         "The Account Pooler plugin is not on. Turn it on under Settings, Plugins, then sign in again.",
@@ -141,14 +185,15 @@ function routedCredential(
 }
 
 function accountPoolAuth(
-  pooled: PooledProvider,
+  pooled: PooledAccounts,
   ask: AskAccountPool,
   now: () => number,
+  isSubscription: boolean,
 ): OAuthAuth {
   const routed = routedCredential(pooled, ask, now);
   return {
     name: "Account Pooler",
-    isSubscription: true,
+    isSubscription,
     loginLabel: `Use the Account Pooler's ${pooled.accounts} accounts`,
     login: (interaction) => routed(interaction.signal),
     refresh: (_credential, signal) => routed(signal),
@@ -178,7 +223,7 @@ function pooledProvider(
     id: pooled.id,
     name: pooled.name,
     baseUrl: upstream.baseUrl,
-    auth: { oauth: accountPoolAuth(pooled, ask, now) },
+    auth: { oauth: accountPoolAuth(pooled, ask, now, true) },
     models: upstream
       .getModels()
       .filter((model) => model.api === pooled.api)
@@ -192,8 +237,26 @@ function pooledProvider(
 }
 
 export function accountPoolProviders(
+  upstreams: readonly Provider[],
   ask: AskAccountPool,
   now: () => number = Date.now,
 ): Provider[] {
-  return POOLED.map((pooled) => pooledProvider(pooled, ask, now));
+  const subscriptions = new Set(POOLED.map(({ upstreamId }) => upstreamId));
+  return [
+    ...POOLED.map((pooled) => pooledProvider(pooled, ask, now)),
+    ...upstreams
+      .filter(({ id }) => !subscriptions.has(id) && !NOT_POOLED.has(id))
+      .filter((upstream) => upstream.getModels().length > 0)
+      .map((upstream) => {
+        const accounts = { upstreamId: upstream.id, accounts: upstream.name };
+        return {
+          ...accountProvider(
+            upstream,
+            `${POOLED_PREFIX}${upstream.id}`,
+            `${upstream.name} through Account Pooler`,
+          ),
+          auth: { oauth: accountPoolAuth(accounts, ask, now, false) },
+        };
+      }),
+  ];
 }

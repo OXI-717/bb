@@ -11,7 +11,7 @@ import {
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { z } from "zod";
-import { ACCOUNT_POOL_PROVIDER } from "./sign-ins/account-pool.js";
+import { upstreamIdOf } from "./sign-ins/account-pool.js";
 
 const url = "https://getbb.app" + catalogPath;
 const cachedSchema = z.object({
@@ -19,14 +19,8 @@ const cachedSchema = z.object({
   catalog: catalogSchema,
 });
 
-function upstream(id: string) {
-  if (id === ACCOUNT_POOL_PROVIDER.claude) return "anthropic";
-  if (id === ACCOUNT_POOL_PROVIDER.codex) return "openai-codex";
-  return id;
-}
-
 function merge(provider: Provider, catalog: Catalog) {
-  const source = upstream(provider.id);
+  const source = upstreamIdOf(provider.id);
   const originals = new Map(
     provider.getModels().map((model) => [model.id, model]),
   );

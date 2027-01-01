@@ -47,7 +47,7 @@ import { xiaomiTokenPlanSgpProvider } from "@earendil-works/pi-ai/providers/xiao
 import { zaiProvider } from "@earendil-works/pi-ai/providers/zai";
 import { zaiCodingCnProvider } from "@earendil-works/pi-ai/providers/zai-coding-cn";
 
-import { ACCOUNT_POOL_PROVIDERS } from "./account-pool.js";
+import { isPooledProvider } from "./account-pool.js";
 
 registerBunOAuthFlows();
 
@@ -58,7 +58,6 @@ const PI_GOOGLE_AI_ULTRA_CLIENT: GoogleAiUltraClient = {
 };
 
 const FEATURED = [
-  ...ACCOUNT_POOL_PROVIDERS,
   "anthropic",
   "openai",
   "openai-codex",
@@ -118,7 +117,10 @@ export function modelProviders(): Provider[] {
 }
 
 export function isFeatured(provider: Pick<Provider, "id">): boolean {
-  return (FEATURED as readonly string[]).includes(provider.id);
+  return (
+    isPooledProvider(provider.id) ||
+    (FEATURED as readonly string[]).includes(provider.id)
+  );
 }
 
 export function nameOf(provider: Pick<Provider, "name">): string {

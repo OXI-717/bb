@@ -57,7 +57,7 @@ it("refreshes an existing picker and resolves only compatible additions for dire
     log: vi.fn(),
     wrapProvider: live.wrap,
     accountPool: {
-      present: async () => true,
+      serves: async () => ["anthropic"],
       ask: async () => ({ kind: "absent" }),
     },
   });

@@ -141,7 +141,7 @@ again with `account`; `signIns.signOut` with `account` signs out of one, and `si
 While the Account Pooler plugin is on, the first rows are "Claude through
 Account Pooler" and "ChatGPT through Account Pooler" (a row already signed in
 stays listed when the pool is turned off). Signing in to one asks the pool
-for a route of this plugin's own (the discoverable `account-pool.v1.route` RPC)
+for a route of this plugin's own (the `account-pool/route` service)
 and keeps no Claude or ChatGPT login here: the pool's hub picks the account for
 each request, fails over and renews logins, as it does for Claude Code and
 Codex threads. The models are Claude's and ChatGPT's, sent in the request shape
@@ -154,6 +154,29 @@ asked for again every ten minutes. From the CLI:
 `bb plugin rpc call bb--harness signIns.start --input-file <file>` with
 `{"provider":"account-pool-claude","kind":"subscription"}` or
 `{"provider":"account-pool-codex","kind":"subscription"}`.
+
+A pool can offer more providers through the optional `account-pool/providers`
+service. Each provider it lists, by its id in pi's catalog, has a row such as
+"ZAI through Account Pooler" (`account-pool-zai`), with the models of the
+provider's own row. The harness stores the pool's route and renews it when
+needed. Claude and ChatGPT come from `account-pool/route` while a plugin
+provides it, and from the new service only without it. An open settings page
+shows a change of the list the next time it reads the sign-ins. Two
+providers have no such row. An Azure address in the server's environment would
+win over the address of the pool, and the pool's token would go there. The
+client of the Google AI Ultra plan takes only its own Google sign-in. A
+provider without chat models has no such row either.
+
+The route has one base URL for all chat APIs of the provider. The client of
+each API adds its own path and sends the token in its own way. OpenCode Go, for
+example, has models of four APIs:
+
+| API                    | Path after the base URL                         | Token            |
+| ---------------------- | ----------------------------------------------- | ---------------- |
+| `openai-completions`   | `/chat/completions`                             | `Authorization`  |
+| `openai-responses`     | `/responses`                                    | `Authorization`  |
+| `anthropic-messages`   | `/v1/messages?beta=true`                        | `x-api-key`      |
+| `google-generative-ai` | `/models/{model}:streamGenerateContent?alt=sse` | `x-goog-api-key` |
 
 ## Tool modes
 

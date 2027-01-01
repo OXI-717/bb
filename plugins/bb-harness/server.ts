@@ -36,7 +36,7 @@ import {
   type Rest,
 } from "./src/idle-compaction.js";
 import { createEchoModels } from "./src/echo-model.js";
-import { PoolRoute } from "bb-plugin-account-pool/contract";
+import { PoolProviders, PoolRoute } from "bb-plugin-account-pool/contract";
 import { UsageSources } from "bb-plugin-bb--provider-usage/contract";
 import { createGoogleUsage } from "./src/google-usage.js";
 import { followCatalog, liveCatalog } from "./src/remote-catalog.js";
@@ -87,6 +87,7 @@ const optional = [
   BrowserAutomation,
   AgentSkills,
   AiServices,
+  PoolProviders,
   PoolRoute,
   UsageSources,
 ] as const;
